@@ -1562,6 +1562,27 @@ run_elab joinsFamilies 8 id
 -- of them, and the families are what makes fewer.
 run_elab joinsFamilies 3 fun _ => 0
 
+/-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
+for its name is linked through the equation that defines the name, which is one of the facts. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `u word fun u => do
+  Lean.Meta.withLocalDeclD `n word fun n => do
+  Lean.Meta.withLocalDeclD `y word fun y => do
+    let fact (c : Lean.Expr) (k : LeanSVM.Compiler.Meaning.Same.Fact → Lean.MetaM Unit) : Lean.MetaM Unit :=
+      Lean.Meta.withLocalDeclD `h c fun h => do k (← LeanSVM.Compiler.Meaning.Same.factOf c h true)
+    let next ← Lean.Meta.mkAdd u (Lean.toExpr (1 : UInt64))
+    let may := LeanSVM.Compiler.Meaning.Same.mayBeSame
+    fact (← Lean.Meta.mkEq next n) fun named => do
+    fact (← Lean.Meta.mkEq n y) fun same => do
+    fact (← Lean.Meta.mkLE n y) fun below => do
+    fact (← Lean.Meta.mkLE y n) fun above => do
+      unless may #[named, same] next y do throwError "the link through the name was not seen"
+      if may #[same] next y then throwError "linked without the equation of the name"
+      unless may #[named, below, above] next y do throwError "two inequalities did not count as an equation"
+      if may #[named, below] next y then throwError "one inequality counted as an equation"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
