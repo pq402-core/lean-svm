@@ -3662,6 +3662,32 @@ def loneVariable (facts : Array Fact) (a b : Expr) : Bool :=
   x.toList.any (fun v => !y.contains v && !said.contains v) ||
     y.toList.any (fun v => !x.contains v && !said.contains v)
 
+/-- Whether it is worth asking if `a` and `b` are the same number: they share a variable, or one of them has none, or
+equations among the facts lead from a variable of one to a variable of the other. `x ≤ y` counts as an equation where
+`y ≤ x` is a fact too. Else the facts put nothing between the two sides that would make them equal. This misses words
+that inequalities alone force to the same constant (`x < 1` and `y < 1`), or make equal by a longer way round
+(`x ≤ z`, `z ≤ y`, `y ≤ x`). A skipped question is answered "not decided": that can cost a proof, never make one. -/
+def mayBeSame (facts : Array Fact) (a b : Expr) : Bool := Id.run do
+  let variables (e : Expr) : Std.HashSet FVarId := .ofArray (collectFVars {} e).fvarIds
+  let (x, y) := (variables a, variables b)
+  if x.isEmpty || y.isEmpty || x.toList.any y.contains then return true
+  let atMost : Std.HashSet (Expr × Expr) := facts.foldl (init := {}) fun s f =>
+    if f.holds && f.cond.isAppOfArity ``LE.le 4 then s.insert (f.cond.appFn!.appArg!, f.cond.appArg!)
+    else if !f.holds && f.cond.isAppOfArity ``LT.lt 4 then s.insert (f.cond.appArg!, f.cond.appFn!.appArg!)
+    else s
+  let equations := atMost.toList.filterMap (fun (l, r) => if atMost.contains (r, l) then some #[l, r] else none) ++
+    facts.toList.filterMap fun f =>
+      if f.holds && f.cond.isAppOfArity ``Eq 3 then some #[f.cond.appFn!.appArg!, f.cond.appArg!] else none
+  let linked := equations.map fun sides => sides.foldl (fun s e => s.insertMany (collectFVars {} e).fvarIds)
+    ({} : Std.HashSet FVarId)
+  let mut reached := x
+  for _ in [0:linked.length] do
+    let before := reached.size
+    for vs in linked do
+      if vs.toList.any reached.contains then reached := reached.insertMany vs
+    if reached.size == before then break
+  return y.toList.any reached.contains
+
 /-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
 where `x` is 18. Named values count by what they stand for. -/
 def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
@@ -3678,7 +3704,7 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     let short := (← heartbeatsLeft).any (· < 200 * 1000 * 1000)
     withLimit 200 do
     let (ra, rb) := (← plain a, ← plain b)
-    if loneVariable known ra.expr rb.expr then return none
+    if loneVariable known ra.expr rb.expr || !mayBeSame known ra.expr rb.expr then return none
     let about := factsAbout known #[ra.expr, rb.expr]
     let key := (ra.expr, rb.expr, about.map (·.proof))
     let p? ← match (← get).equalWords[key]? with
